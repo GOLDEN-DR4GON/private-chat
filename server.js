@@ -1,49 +1,23 @@
-// server.js
+// server.js — run: npm i express socket.io bcryptjs jsonwebtoken cookie-parser && node server.js
 'use strict';
 const path = require('path');
-const fs = require('fs');
-const crypto = require('crypto');
 const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
-const Database = require('better-sqlite3');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const cookieParser = require('cookie-parser');
 
 const PORT = process.env.PORT || 3000;
-const DB_FILE = process.env.DB_FILE || path.join(__dirname, 'chat.db');
-const JWT_SECRET = process.env.JWT_SECRET || (() => {
-  const f = path.join(__dirname, '.secret');
-  if (fs.existsSync(f)) return fs.readFileSync(f, 'utf8').trim();
-  const s = crypto.randomBytes(32).toString('hex');
-  fs.writeFileSync(f, s, { mode: 0o600 });
-  return s;
-})();
+const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-change-me';
 
-const db = new Database(DB_FILE);
-db.pragma('journal_mode = WAL');
-db.exec(`
-  CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    username TEXT UNIQUE NOT NULL,
-    password_hash TEXT NOT NULL,
-    role TEXT NOT NULL DEFAULT 'user',
-    banned INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS messages (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER NOT NULL,
-    username TEXT NOT NULL,
-    body TEXT NOT NULL,
-    created_at INTEGER NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at);
-`);
-const cols = db.prepare("PRAGMA table_info(users)").all().map(c => c.name);
-if (!cols.includes('role'))   db.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'");
-if (!cols.includes('banned')) db.exec("ALTER TABLE users ADD COLUMN banned INTEGER NOT NULL DEFAULT 0");
+// ── IN-MEMORY "DATABASE" ────────────────────────────────
+// Everything here is lost when the server restarts.
+const users = []; 
+const messages = []; 
+let nextUserId = 1;
+let nextMessageId = 1;
+// ────────────────────────────────────────────────────────
 
 const app = express();
 const server = http.createServer(app);
@@ -120,7 +94,7 @@ body::after{content:'';position:fixed;inset:0;z-index:-1;pointer-events:none;bac
 <div id="auth-wrap"><div id="auth">
   <div class="brand">
     <h1>Private Chat</h1>
-    <p>messages saved forever</p>
+    <p>messages reset on restart</p>
   </div>
   <div class="field"><input id="u" placeholder="choose a username" autocomplete="username"/></div>
   <div class="field"><input id="p" type="password" placeholder="password" autocomplete="current-password"/></div>
@@ -165,11 +139,10 @@ $('#logout').onclick=async()=>{await post('/api/logout');location.reload();};
 let socket=null,me=null;const seen=new Set();
 const fmtTime=ts=>new Date(ts).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
 function appendMessage(m){if(seen.has(m.id))return;seen.add(m.id);const el=document.createElement('div');el.className='msg'+(m.user_id===me.id?' self':'');el.dataset.id=m.id;el.innerHTML='<div class="meta"><span class="dot"></span><span class="name"></span><span>·</span><span class="time"></span></div><div class="body"></div>';el.querySelector('.name').textContent=m.username;el.querySelector('.time').textContent=fmtTime(m.created_at);el.querySelector('.body').textContent=m.body;const box=$('#messages');const near=box.scrollHeight-box.scrollTop-box.clientHeight<80;box.appendChild(el);if(near)box.scrollTop=box.scrollHeight;}
-function removeMessage(id){const el=document.querySelector('.msg[data-id="'+id+'"]');if(el){el.style.transition='all .3s';el.style.opacity='0';el.style.transform='scale(.95)';setTimeout(()=>el.remove(),300);}}
 async function loadHistory(){const r=await fetch('/api/messages?limit=200',{credentials:'same-origin'});if(!r.ok)return;const{messages}=await r.json();for(const m of messages)appendMessage(m);$('#messages').scrollTop=$('#messages').scrollHeight;}
 let typingTimer=null;
 function showTyping(u){const el=$('#typing');el.innerHTML='';const s=document.createElement('span');s.textContent=u+' is typing';const d=document.createElement('span');d.className='dots';d.innerHTML='<span></span><span></span><span></span>';el.appendChild(s);el.appendChild(d);clearTimeout(typingTimer);typingTimer=setTimeout(()=>el.innerHTML='',1800);}
-function enterChat(user){me=user;$('#auth-wrap').style.display='none';$('#chat').style.display='flex';$('#who').textContent='signed in as '+user.username;if(user.role==='admin')$('#adminLink').classList.remove('hidden');loadHistory();socket=io({withCredentials:true});socket.on('connect_error',()=>err('connection failed'));socket.on('message',appendMessage);socket.on('message_deleted',({id})=>removeMessage(id));socket.on('typing',({username})=>{if(username!==me.username)showTyping(username);});const input=$('#input');const send=()=>{const body=input.value.trim();if(!body)return;socket.emit('message',{body},res=>{if(!res?.ok)err(res?.error||'send failed');else err('');});input.value='';};$('#send').onclick=send;input.addEventListener('keydown',e=>{if(e.key==='Enter')send();});let lastTyping=0;input.addEventListener('input',()=>{const now=Date.now();if(now-lastTyping>1200){lastTyping=now;socket.emit('typing');}});input.focus();}
+function enterChat(user){me=user;$('#auth-wrap').style.display='none';$('#chat').style.display='flex';$('#who').textContent='signed in as '+user.username;if(user.role==='admin')$('#adminLink').classList.remove('hidden');loadHistory();socket=io({withCredentials:true});socket.on('connect_error',()=>err('connection failed'));socket.on('message',appendMessage);socket.on('typing',({username})=>{if(username!==me.username)showTyping(username);});const input=$('#input');const send=()=>{const body=input.value.trim();if(!body)return;socket.emit('message',{body},res=>{if(!res?.ok)err(res?.error||'send failed');else err('');});input.value='';};$('#send').onclick=send;input.addEventListener('keydown',e=>{if(e.key==='Enter')send();});let lastTyping=0;input.addEventListener('input',()=>{const now=Date.now();if(now-lastTyping>1200){lastTyping=now;socket.emit('typing');}});input.focus();}
 tryBoot();
 </script></body></html>`;
 
@@ -242,7 +215,7 @@ const $=s=>document.querySelector(s);let me=null;
 function flash(t,k){const el=$('#msg');el.textContent=t;el.className=k||'';el.style.display='block';setTimeout(()=>el.style.display='none',3000);}
 async function api(u,o){const r=await fetch(u,{credentials:'same-origin',...o});const data=await r.json().catch(()=>({}));return{ok:r.ok,status:r.status,data};}
 const fmtDate=ts=>new Date(ts).toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'});
-function render(users){const rows=$('#rows');rows.innerHTML='';for(const u of users){const tr=document.createElement('tr');const self=u.id===me.id;const roleBadge='<span class="badge '+u.role+'">'+u.role+'</span>';const statusBadge=u.banned?'<span class="badge banned">banned</span>':'<span class="badge active">active</span>';tr.innerHTML='<td>'+u.id+'</td><td>'+u.username+(self?' <span class="badge user">you</span>':'')+'</td><td>'+roleBadge+'</td><td>'+statusBadge+'</td><td>'+fmtDate(u.created_at)+'</td><td><div class="actions"></div></td>';const a=tr.querySelector('.actions');if(!self){if(u.role==='admin'){const b=document.createElement('button');b.textContent='Demote';b.className='danger';b.onclick=()=>act('/api/admin/demote',{userId:u.id},'demoted '+u.username);a.appendChild(b);}else{const b=document.createElement('button');b.textContent='Promote';b.className='success';b.onclick=()=>act('/api/admin/promote',{userId:u.id},'promoted '+u.username);a.appendChild(b);}const ban=document.createElement('button');ban.textContent=u.banned?'Unban':'Ban';ban.className=u.banned?'success':'danger';ban.onclick=()=>act('/api/admin/ban',{userId:u.id,banned:u.banned?0:1},(u.banned?'unbanned ':'banned ')+u.username);a.appendChild(ban);}else{a.innerHTML='<span style="color:var(--muted);font-size:12px">—</span>';}rows.appendChild(tr);}}
+function render(list){const rows=$('#rows');rows.innerHTML='';for(const u of list){const tr=document.createElement('tr');const self=u.id===me.id;const roleBadge='<span class="badge '+u.role+'">'+u.role+'</span>';const statusBadge=u.banned?'<span class="badge banned">banned</span>':'<span class="badge active">active</span>';tr.innerHTML='<td>'+u.id+'</td><td>'+u.username+(self?' <span class="badge user">you</span>':'')+'</td><td>'+roleBadge+'</td><td>'+statusBadge+'</td><td>'+fmtDate(u.created_at)+'</td><td><div class="actions"></div></td>';const a=tr.querySelector('.actions');if(!self){if(u.role==='admin'){const b=document.createElement('button');b.textContent='Demote';b.className='danger';b.onclick=()=>act('/api/admin/demote',{userId:u.id},'demoted '+u.username);a.appendChild(b);}else{const b=document.createElement('button');b.textContent='Promote';b.className='success';b.onclick=()=>act('/api/admin/promote',{userId:u.id},'promoted '+u.username);a.appendChild(b);}const ban=document.createElement('button');ban.textContent=u.banned?'Unban':'Ban';ban.className=u.banned?'success':'danger';ban.onclick=()=>act('/api/admin/ban',{userId:u.id,banned:u.banned?0:1},(u.banned?'unbanned ':'banned ')+u.username);a.appendChild(ban);}else{a.innerHTML='<span style="color:var(--muted);font-size:12px">—</span>';}rows.appendChild(tr);}}
 async function load(){const m=await api('/api/me');if(!m.ok){$('#loading').style.display='none';$('#denied').style.display='block';return;}me=m.data.user;if(me.role!=='admin'){$('#loading').style.display='none';$('#denied').style.display='block';return;}const u=await api('/api/admin/users');$('#loading').style.display='none';if(!u.ok){flash(u.data.error||'load failed','err');return;}$('#panel').style.display='block';render(u.data.users);}
 async function act(url,body,msg){const r=await api(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body||{})});if(!r.ok)return flash(r.data.error||'failed','err');flash(msg,'ok');await load();}
 load();
@@ -262,7 +235,7 @@ function requireAuth(req, res, next) {
 }
 function requireAdmin(req, res, next) {
   const u = authFromReq(req); if (!u) return res.status(401).json({ error: 'unauth' });
-  const row = db.prepare('SELECT role,banned FROM users WHERE id = ?').get(u.id);
+  const row = users.find(x => x.id === u.id);
   if (!row || row.role !== 'admin' || row.banned) return res.status(403).json({ error: 'forbidden' });
   req.user = u; next();
 }
@@ -272,23 +245,22 @@ app.post('/api/register', (req, res) => {
   if (!username || !password) return res.status(400).json({ error: 'username and password required' });
   if (!/^[a-zA-Z0-9_]{3,24}$/.test(username)) return res.status(400).json({ error: 'username 3-24 chars, a-z0-9_' });
   if (password.length < 6) return res.status(400).json({ error: 'password min 6 chars' });
-  try {
-    const count = db.prepare('SELECT COUNT(*) AS c FROM users').get().c;
-    const role = count === 0 ? 'admin' : 'user';
-    const hash = bcrypt.hashSync(password, 10);
-    const info = db.prepare('INSERT INTO users (username,password_hash,role,created_at) VALUES (?,?,?,?)')
-      .run(username, hash, role, Date.now());
-    const user = { id: info.lastInsertRowid, username, role };
-    res.cookie('token', sign(user), { httpOnly: true, sameSite: 'lax', maxAge: 30 * 864e5 });
-    res.json({ ok: true, user });
-  } catch (e) {
-    if (String(e).includes('UNIQUE')) return res.status(409).json({ error: 'username taken' });
-    res.status(500).json({ error: 'server error' });
-  }
+  
+  if (users.find(u => u.username === username)) return res.status(409).json({ error: 'username taken' });
+  
+  const role = users.length === 0 ? 'admin' : 'user';
+  const hash = bcrypt.hashSync(password, 10);
+  const user = { id: nextUserId++, username, password_hash: hash, role, banned: 0, created_at: Date.now() };
+  users.push(user);
+
+  const tokenUser = { id: user.id, username: user.username, role: user.role };
+  res.cookie('token', sign(tokenUser), { httpOnly: true, sameSite: 'lax', maxAge: 30 * 864e5 });
+  res.json({ ok: true, user: tokenUser });
 });
+
 app.post('/api/login', (req, res) => {
   const { username, password } = req.body || {};
-  const row = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
+  const row = users.find(u => u.username === username);
   if (!row || !bcrypt.compareSync(password || '', row.password_hash))
     return res.status(401).json({ error: 'invalid credentials' });
   if (row.banned) return res.status(403).json({ error: 'banned' });
@@ -296,58 +268,46 @@ app.post('/api/login', (req, res) => {
   res.cookie('token', sign(user), { httpOnly: true, sameSite: 'lax', maxAge: 30 * 864e5 });
   res.json({ ok: true, user });
 });
+
 app.post('/api/logout', (_req, res) => { res.clearCookie('token'); res.json({ ok: true }); });
 app.get('/api/me', requireAuth, (req, res) => {
-  const row = db.prepare('SELECT id,username,role,banned FROM users WHERE id = ?').get(req.user.id);
+  const row = users.find(u => u.id === req.user.id);
   if (!row || row.banned) return res.status(401).json({ error: 'unauth' });
-  res.json({ user: row });
+  res.json({ user: { id: row.id, username: row.username, role: row.role } });
 });
+
 app.get('/api/messages', requireAuth, (req, res) => {
   const limit = Math.min(parseInt(req.query.limit, 10) || 100, 500);
-  const before = parseInt(req.query.before, 10);
-  const rows = before
-    ? db.prepare('SELECT * FROM messages WHERE created_at < ? ORDER BY created_at DESC LIMIT ?').all(before, limit)
-    : db.prepare('SELECT * FROM messages ORDER BY created_at DESC LIMIT ?').all(limit);
-  res.json({ messages: rows.reverse() });
+  res.json({ messages: messages.slice(-limit) });
 });
+
 app.get('/api/admin/users', requireAdmin, (_req, res) => {
-  res.json({ users: db.prepare('SELECT id,username,role,banned,created_at FROM users ORDER BY created_at ASC').all() });
+  res.json({ users: users.map(u => ({ id: u.id, username: u.username, role: u.role, banned: u.banned, created_at: u.created_at })) });
 });
 app.post('/api/admin/promote', requireAdmin, (req, res) => {
   const { userId } = req.body || {};
-  if (!userId) return res.status(400).json({ error: 'userId required' });
-  if (userId === req.user.id) return res.status(400).json({ error: 'cannot change own role' });
-  if (!db.prepare('SELECT id FROM users WHERE id = ?').get(userId)) return res.status(404).json({ error: 'no such user' });
-  db.prepare("UPDATE users SET role='admin' WHERE id=?").run(userId);
+  const target = users.find(u => u.id === userId);
+  if (!target) return res.status(404).json({ error: 'no such user' });
+  if (target.id === req.user.id) return res.status(400).json({ error: 'cannot change own role' });
+  target.role = 'admin';
   res.json({ ok: true });
 });
 app.post('/api/admin/demote', requireAdmin, (req, res) => {
   const { userId } = req.body || {};
-  if (!userId) return res.status(400).json({ error: 'userId required' });
-  if (userId === req.user.id) return res.status(400).json({ error: 'cannot change own role' });
-  if (!db.prepare('SELECT id FROM users WHERE id = ?').get(userId)) return res.status(404).json({ error: 'no such user' });
-  if (db.prepare("SELECT COUNT(*) AS c FROM users WHERE role='admin'").get().c <= 1)
-    return res.status(400).json({ error: 'last admin' });
-  db.prepare("UPDATE users SET role='user' WHERE id=?").run(userId);
+  const target = users.find(u => u.id === userId);
+  if (!target) return res.status(404).json({ error: 'no such user' });
+  if (target.id === req.user.id) return res.status(400).json({ error: 'cannot change own role' });
+  if (users.filter(u => u.role === 'admin').length <= 1) return res.status(400).json({ error: 'last admin' });
+  target.role = 'user';
   res.json({ ok: true });
 });
 app.post('/api/admin/ban', requireAdmin, (req, res) => {
   const { userId, banned } = req.body || {};
-  if (!userId) return res.status(400).json({ error: 'userId required' });
-  if (userId === req.user.id) return res.status(400).json({ error: 'cannot ban self' });
-  db.prepare('UPDATE users SET banned=? WHERE id=?').run(banned ? 1 : 0, userId);
+  const target = users.find(u => u.id === userId);
+  if (!target) return res.status(404).json({ error: 'no such user' });
+  if (target.id === req.user.id) return res.status(400).json({ error: 'cannot ban self' });
+  target.banned = banned ? 1 : 0;
   res.json({ ok: true });
-});
-app.delete('/api/admin/messages/:id', requireAdmin, (req, res) => {
-  const id = parseInt(req.params.id, 10);
-  if (!id) return res.status(400).json({ error: 'bad id' });
-  const info = db.prepare('DELETE FROM messages WHERE id=?').run(id);
-  if (info.changes === 0) return res.status(404).json({ error: 'not found' });
-  io.emit('message_deleted', { id });
-  res.json({ ok: true });
-});
-app.get('/api/admin/backup', requireAdmin, (req, res) => {
-  res.download(DB_FILE, `chat-${new Date().toISOString().slice(0,10)}.db`);
 });
 
 io.use((socket, next) => {
@@ -356,7 +316,7 @@ io.use((socket, next) => {
   if (!m) return next(new Error('unauth'));
   try {
     const p = jwt.verify(decodeURIComponent(m[1]), JWT_SECRET);
-    const row = db.prepare('SELECT id,username,role,banned FROM users WHERE id=?').get(p.id);
+    const row = users.find(u => u.id === p.id);
     if (!row || row.banned) return next(new Error('unauth'));
     socket.user = row; next();
   } catch { next(new Error('unauth')); }
@@ -366,10 +326,11 @@ io.on('connection', (socket) => {
   socket.on('message', (payload, ack) => {
     const body = String(payload?.body ?? '').slice(0, 2000).trim();
     if (!body) return ack && ack({ ok: false, error: 'empty' });
-    const now = Date.now();
-    const info = db.prepare('INSERT INTO messages (user_id,username,body,created_at) VALUES (?,?,?,?)')
-      .run(u.id, u.username, body, now);
-    const msg = { id: info.lastInsertRowid, user_id: u.id, username: u.username, body, created_at: now };
+    
+    const msg = { id: nextMessageId++, user_id: u.id, username: u.username, body, created_at: Date.now() };
+    messages.push(msg);
+    if (messages.length > 500) messages.shift(); // keep only last 500 messages
+    
     io.emit('message', msg);
     ack && ack({ ok: true, message: msg });
   });
