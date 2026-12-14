@@ -1,0 +1,8 @@
+node_modules/
+chat.db
+chat.db-wal
+chat.db-shm
+.secret
+.env
+*.log
+.DS_Store
